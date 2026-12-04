@@ -26,6 +26,10 @@ import { useTheme } from "@/components/theme/ThemeProvider";
 import ThemeToggle from "@/components/ui/ThemeToggle";
 import LoadingIndicator from "@/components/ui/LoadingIndicator";
 
+type BackendStatus = "checking" | "online" | "offline";
+
+const BACKEND_OFFLINE_NOTICE = "지금은 변환 서버가 닫혀 있어 음성 변환을 할 수 없어요";
+
 export default function VoiceToPiano() {
   const { theme } = useTheme();
   const pageTitle = "P!ano";
@@ -64,7 +68,33 @@ export default function VoiceToPiano() {
   const [status, setStatus] = useState("");
   // [추가 1] 녹음 종료 직후 즉시 UI 전환을 위한 임시 상태
   const [isStopping, setIsStopping] = useState(false);
-  
+
+  // 변환 백엔드 서버 상태. 닫혀 있으면 녹음 대신 피아노 건반을 먼저 보여준다.
+  const [backendStatus, setBackendStatus] = useState<BackendStatus>("checking");
+
+  const checkBackend = useCallback(async () => {
+    try {
+      const res = await fetch("/api/piano/health", { cache: "no-store" });
+      const data = (await res.json()) as { online?: boolean };
+      const online = Boolean(data.online);
+      setBackendStatus(online ? "online" : "offline");
+      return online;
+    } catch {
+      setBackendStatus("offline");
+      return false;
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkBackend();
+  }, [checkBackend]);
+
+  // 녹음/저장 중에는 화면을 바꾸지 않는다 (확인 결과가 늦게 와도 진행 중인 작업을 끊지 않도록)
+  const isKeyboardOnly =
+    backendStatus === "offline" && !audioUrl && !isRecording && !isProcessing && !isStopping;
+  /** 피아노 건반 화면(결과 화면 또는 서버 닫힘 화면)이 보이는 상태 */
+  const isKeyboardView = Boolean(audioUrl) || isKeyboardOnly;
+
   const [transport, setTransport] = useState<MidiTransportControls | null>(null);
   const [transportDuration, setTransportDuration] = useState(0);
   const [transportPosition, setTransportPosition] = useState(0);
@@ -93,7 +123,7 @@ export default function VoiceToPiano() {
   }, [audioUrl, isProcessing, transport]);
 
   useEffect(() => {
-    if (audioUrl && isMobile) {
+    if (isKeyboardView && isMobile) {
       window.dispatchEvent(
         new CustomEvent("iwap:toggle-theme-btn", { detail: { hidden: true } })
       );
@@ -107,7 +137,7 @@ export default function VoiceToPiano() {
         new CustomEvent("iwap:toggle-theme-btn", { detail: { hidden: false } })
       );
     };
-  }, [audioUrl, isMobile]);
+  }, [isKeyboardView, isMobile]);
 
   const router = useRouter();
   const mp3AudioRef = useRef<HTMLAudioElement | null>(null);
@@ -222,7 +252,7 @@ export default function VoiceToPiano() {
 
   useLayoutEffect(() => {
     if (typeof window === "undefined") return;
-    const hidden = Boolean(audioUrl) && isMobile;
+    const hidden = isKeyboardView && isMobile;
     if (headerHiddenRef.current === hidden) return;
     headerHiddenRef.current = hidden;
     window.dispatchEvent(
@@ -230,7 +260,7 @@ export default function VoiceToPiano() {
         detail: { hidden },
       })
     );
-  }, [audioUrl, isMobile]);
+  }, [isKeyboardView, isMobile]);
 
   useEffect(() => {
     return () => {
@@ -343,6 +373,15 @@ export default function VoiceToPiano() {
     disposeMp3Audio();
   }, [clearMidiDownload, disposeMp3Audio]);
 
+  /** 변환 실패 시 서버가 닫힌 것인지 다시 확인하고, 닫혔다면 건반 화면으로 돌아간다 */
+  const handleConversionError = useCallback(async () => {
+    const online = await checkBackend();
+    if (online) return;
+    setIsStopping(false);
+    reset();
+    handleTransportReset();
+  }, [checkBackend, handleTransportReset, reset]);
+
   const handleTogglePlayback = useCallback(() => {
     if (!transport) return;
     
@@ -447,6 +486,67 @@ export default function VoiceToPiano() {
   const themeTextClass = theme === "dark" ? "!text-white" : "!text-black";
   const loadingTextClass = `text-base md:text-lg font-bold text-center break-keep ${themeTextClass}`;
 
+  /**
+   * 피아노 건반 화면 (데스크톱: 가로 배치 / 모바일: 90도 회전한 전체 화면)
+   * 변환 결과 재생과 서버 닫힘 안내에서 함께 사용한다.
+   */
+  const renderKeyboardView = (notice: string | null) => (
+    <>
+      <div className="hidden md:flex w-full flex-col items-center gap-6">
+        {notice ? <p className="text-lg text-center whitespace-nowrap">{notice}</p> : null}
+
+        <div className="relative flex items-center justify-center w-full overflow-visible md:h-[10px] md:py-6 min-h-[30vh] py-10" style={{ height: "120px", paddingTop: "25px", paddingBottom: "30px" }}>
+          <div className="overflow-visible" style={{ transform: "scale(0.8)", transformOrigin: "top center", overflow: "visible" }}>
+            <Piano />
+          </div>
+        </div>
+      </div>
+
+      <div className="md:hidden absolute top-1/2 left-1/2 w-dvh h-dvw transform -translate-x-1/2 -translate-y-1/2 rotate-90 flex flex-col items-center justify-center overflow-hidden p-4 z-50">
+        <div className="absolute inset-0 pointer-events-none z-0" style={{ background: "linear-gradient(to bottom, rgba(139, 139, 188, 0), rgba(139, 139, 188, 0.3))" }} />
+        <header className="w-full flex justify-between items-start px-6 pt-4 z-10">
+          <div className="flex flex-col items-start ">
+            <h1 className="text-[30px] font-semibold">{pageTitle}</h1>
+            <p className="text-[12px] font-semilight">{pageSubtitle}</p>
+          </div>
+          <CloseButton onClick={handleGoBack} darkBackground={theme === "dark"} />
+        </header>
+
+        <div className="flex-1 flex flex-col items-center justify-center w-full z-10">
+          {notice ? (
+            <p className="text-sm font-medium text-center mb-2">{notice}</p>
+          ) : (
+            <div className="h-3 mb-2"></div>
+          )}
+          <div className="transform origin-center scale-[0.5]">
+            <Piano />
+          </div>
+        </div>
+
+        {hasTransport && (
+          <footer className="w-full flex justify-center pb-2 z-10">
+            <MidiPlayerBar
+              isPlaying={isTransportPlaying}
+              duration={transportDuration}
+              position={transportPosition}
+              onTogglePlay={handleTogglePlayback}
+              onSeek={handleSeek}
+              onRewind={handleRewind}
+              onDownload={handleDownloadMidi}
+              canDownload={Boolean(midiDownload)}
+              disabled={!hasTransport || transportDuration <= 0}
+              className="max-w-xl"
+            />
+          </footer>
+        )}
+
+        <div className="absolute bottom-4 right-4 z-50">
+          <ThemeToggle className={theme === "dark" ? "shadow-none" : "shadow-lg shadow-black/10"} />
+        </div>
+      </div>
+    </>
+  );
+
   return (
     <div className="flex flex-col">
       <ProjectIntroModal
@@ -467,9 +567,9 @@ export default function VoiceToPiano() {
               : "/images/bg-light/piano_light.webp"
           }
           darkBackground={theme === "dark"}
-          titleClassName={`${audioUrl ? "hidden" : ""} md:block md:rotate-0 md:translate-x-0 md:translate-y-0`}
-          subtitleClassName={`${audioUrl ? "hidden" : ""} md:block md:rotate-0 md:translate-x-0 md:translate-y-0`}
-          closeButtonClassName={`${audioUrl ? "hidden" : ""} md:block md:rotate-0 md:translate-y-0`}
+          titleClassName={`${isKeyboardView ? "hidden" : ""} md:block md:rotate-0 md:translate-x-0 md:translate-y-0`}
+          subtitleClassName={`${isKeyboardView ? "hidden" : ""} md:block md:rotate-0 md:translate-x-0 md:translate-y-0`}
+          closeButtonClassName={`${isKeyboardView ? "hidden" : ""} md:block md:rotate-0 md:translate-y-0`}
         >
           {isReadyToRenderResult && (
             <PianoBackendManager
@@ -480,6 +580,7 @@ export default function VoiceToPiano() {
               onTransportReady={handleTransportReady}
               onTransportReset={handleTransportReset}
               onMidiReady={handleMidiReady}
+              onConversionError={handleConversionError}
             />
           )}
 
@@ -494,7 +595,7 @@ export default function VoiceToPiano() {
             <>
               <div
                 className={`${
-                  isReadyToRenderResult ? "hidden" : "flex"
+                  isKeyboardView ? "hidden" : "flex"
                 } flex-col items-center justify-center gap-8 transform translate-y-[35px]`}
               >
                 {!audioUrl && (
@@ -590,59 +691,13 @@ export default function VoiceToPiano() {
                         />
                       </div>
                   ) : (
-                    <>
-                      <div className={`hidden w-full flex-col items-center gap-6 ${audioUrl ? "md:flex" : ""}`}>
-                         {status && !status.includes("중...") ? <p className="text-lg text-center whitespace-nowrap">{status}</p> : null}
-                         
-                        <div className="relative flex items-center justify-center w-full overflow-visible md:h-[10px] md:py-6 min-h-[30vh] py-10" style={{ height: "120px", paddingTop: "25px", paddingBottom: "30px" }}>
-                          <div className="overflow-visible" style={{ transform: "scale(0.8)", transformOrigin: "top center", overflow: "visible" }}>
-                            <Piano />
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className={`${audioUrl ? "" : "hidden"} md:hidden absolute top-1/2 left-1/2 w-dvh h-dvw transform -translate-x-1/2 -translate-y-1/2 rotate-90 flex flex-col items-center justify-center overflow-hidden p-4 z-50`}>
-                        <div className="absolute inset-0 pointer-events-none z-0" style={{ background: "linear-gradient(to bottom, rgba(139, 139, 188, 0), rgba(139, 139, 188, 0.3))" }} />
-                        <header className="w-full flex justify-between items-start px-6 pt-4 z-10">
-                          <div className="flex flex-col items-start ">
-                            <h1 className="text-[30px] font-semibold">{pageTitle}</h1>
-                            <p className="text-[12px] font-semilight">{pageSubtitle}</p>
-                          </div>
-                          <CloseButton onClick={handleGoBack} darkBackground={theme === "dark"} />
-                        </header>
-
-                        <div className="flex-1 flex flex-col items-center justify-center w-full z-10">
-                            <div className="h-3 mb-2"></div>
-                            <div className="transform origin-center scale-[0.5]">
-                            <Piano />
-                          </div>
-                        </div>
-
-                        {hasTransport && (
-                          <footer className="w-full flex justify-center pb-2 z-10">
-                            <MidiPlayerBar
-                              isPlaying={isTransportPlaying}
-                              duration={transportDuration}
-                              position={transportPosition}
-                              onTogglePlay={handleTogglePlayback}
-                              onSeek={handleSeek}
-                              onRewind={handleRewind}
-                              onDownload={handleDownloadMidi}
-                              canDownload={Boolean(midiDownload)}
-                              disabled={!hasTransport || transportDuration <= 0}
-                              className="max-w-xl"
-                            />
-                          </footer>
-                        )}
-
-                        <div className="absolute bottom-4 right-4 z-50">
-                          <ThemeToggle className={theme === "dark" ? "shadow-none" : "shadow-lg shadow-black/10"} />
-                        </div>
-                      </div>
-                    </>
+                    renderKeyboardView(status && !status.includes("중...") ? status : null)
                   )}
                 </>
               )}
+
+              {/* 변환 서버가 닫혀 있으면 녹음 대신 피아노 건반을 먼저 보여준다 */}
+              {isKeyboardOnly && renderKeyboardView(BACKEND_OFFLINE_NOTICE)}
             </>
           </main>
 
