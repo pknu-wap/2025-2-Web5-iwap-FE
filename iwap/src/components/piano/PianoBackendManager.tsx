@@ -42,6 +42,8 @@ type PianoBackendManagerProps = {
   ) => void;
   onTransportReset?: () => void;
   onMidiReady?: (payload: MidiReadyPayload) => void;
+  /** 업로드/변환이 실패했을 때 호출 (서버가 닫혔는지 다시 확인하는 용도) */
+  onConversionError?: () => void;
 };
 
 const isMobileDevice = () => {
@@ -74,6 +76,7 @@ export default function PianoBackendManager({
   onTransportReady,
   onTransportReset,
   onMidiReady,
+  onConversionError,
 }: PianoBackendManagerProps) {
   useEffect(() => {
     if (!audioUrl || !audioFile) return;
@@ -290,6 +293,7 @@ export default function PianoBackendManager({
       } catch (err) {
         if (!isCancelled) {
           onStatusChange?.(describeFetchError(err));
+          onConversionError?.();
         }
       }
     };
@@ -312,6 +316,7 @@ export default function PianoBackendManager({
     onTransportReady,
     onTransportReset,
     onMidiReady,
+    onConversionError,
   ]);
 
   return null;
